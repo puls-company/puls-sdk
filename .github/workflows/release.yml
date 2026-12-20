@@ -1,0 +1,85 @@
+name: Release All SDKs
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Semver version with leading v (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Validate release version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Validate semver
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            VERSION="${GITHUB_REF_NAME}"
+          fi
+
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release version: $VERSION (expected vX.Y.Z)"
+            exit 1
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  publish-go:
+    name: Publish Go SDK
+    needs: [prepare]
+    uses: ./.github/workflows/release-go.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      create_github_release: false
+
+  # Additional language publishers plug in here in parallel as they are ported:
+  # publish-rust:   uses: ./.github/workflows/release-rust.yml
+  # publish-ts:     uses: ./.github/workflows/release-ts.yml
+  # publish-java:   uses: ./.github/workflows/release-java.yml
+  # publish-dotnet: uses: ./.github/workflows/release-dotnet.yml
+  # publish-python: uses: ./.github/workflows/release-python.yml
+
+  github-release:
+    name: Tag & publish unified GitHub Release
+    needs: [prepare, publish-go]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ensure v<version> tag exists and create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          if ! git rev-parse -q --verify "refs/tags/${VERSION}" >/dev/null; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "${VERSION}" -m "Puls SDK ${VERSION}"
+            git push origin "refs/tags/${VERSION}"
+          fi
+
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "Release $VERSION already exists"
+            exit 0
+          fi
+
+          gh release create "$VERSION" \
+            --title "Puls SDK ${VERSION}" \
+            --generate-notes

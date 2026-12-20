@@ -1,0 +1,122 @@
+name: Release Go SDK
+
+on:
+  push:
+    tags:
+      - "go/v*"
+  workflow_call:
+    inputs:
+      version:
+        description: "Semver version with leading v (e.g. v0.1.0)"
+        required: true
+        type: string
+      create_github_release:
+        description: "Create a standalone GitHub Release for go/<version>"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release-go:
+    name: Verify & publish Go SDK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version and Go submodule tag
+        id: tag
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          CREATE_RELEASE: ${{ inputs.create_github_release }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+            TAG="go/${VERSION}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#go/}"
+            CREATE_RELEASE="true"
+          fi
+
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid Go release version: $VERSION (expected vX.Y.Z)"
+            exit 1
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "create_release=$CREATE_RELEASE" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: go/go.sum
+
+      - name: Vet & test Go SDK
+        working-directory: go
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Ensure go/<version> submodule tag exists
+        if: github.event_name == 'workflow_call'
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "Tag ${TAG} already exists"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "${TAG}" -m "Go SDK ${{ steps.tag.outputs.version }}"
+            git push origin "refs/tags/${TAG}"
+          fi
+
+      - name: Create standalone Go GitHub Release
+        if: steps.tag.outputs.create_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "Go SDK ${{ steps.tag.outputs.version }}" \
+              --generate-notes
+          fi
+
+      - name: Warm proxy.golang.org and smoke-test clean-room install
+        run: |
+          MODULE="github.com/${{ github.repository }}/go"
+          VERSION="${{ steps.tag.outputs.version }}"
+          WORKDIR=$(mktemp -d)
+          cd "$WORKDIR"
+          go mod init smoke
+
+          cat > main.go <<EOF
+          package main
+
+          import (
+          	"fmt"
+          	puls "${MODULE}"
+          )
+
+          func main() {
+          	fmt.Println(puls.Int(42))
+          }
+          EOF
+
+          for attempt in 1 2 3 4 5 6; do
+            if GOPROXY=https://proxy.golang.org go get "${MODULE}@${VERSION}"; then
+              go build ./...
+              exit 0
+            fi
+            echo "Waiting for proxy.golang.org to index ${MODULE}@${VERSION} (attempt $attempt)..."
+            sleep 10
+          done
+
+          echo "Failed to resolve ${MODULE}@${VERSION} from proxy.golang.org"
+          exit 1

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "name": "sdk_conformance",
+  "values": {
+    "entries": [],
+    "groups": []
+  },
+  "schedulers": [],
+  "events": [
+    {
+      "code": "match_won",
+      "name": "match_won"
+    },
+    {
+      "code": "echo_all",
+      "name": "echo_all"
+    }
+  ],
+  "views": [
+    {
+      "code": "profile",
+      "name": "profile"
+    },
+    {
+      "code": "scalars",
+      "name": "scalars"
+    }
+  ],
+  "rules": [
+    {
+      "name": "on_match_won",
+      "source": "EVENT match_won\nWHEN input.points >= 1\nTHEN\n\tSET state.xp TO state.xp + input.points\n\tSET state.rank TO state.xp / 100"
+    },
+    {
+      "name": "on_echo_all",
+      "source": "EVENT echo_all\nWHEN input.b = true AND input.i < 0 AND input.s <> \"\" AND input.d < 0.00 AND input.a >= Amount(0, \"GOLD\", 2) AND input.t >= Time(\"2000-01-01T00:00:00Z\") AND input.dur >= Duration(\"0s\")\nTHEN\n\tSET state.b TO input.b\n\tSET state.i TO input.i\n\tSET state.s TO input.s\n\tSET state.d TO input.d\n\tSET state.a TO input.a\n\tSET state.t TO input.t\n\tSET state.dur TO input.dur"
+    },
+    {
+      "name": "view_profile",
+      "source": "VIEW profile\nTHEN\n\tRESPOND xp WITH state.xp\n\tRESPOND rank WITH state.rank"
+    },
+    {
+      "name": "view_scalars",
+      "source": "VIEW scalars\nTHEN\n\tRESPOND b WITH state.b\n\tRESPOND i WITH state.i\n\tRESPOND s WITH state.s\n\tRESPOND d WITH state.d\n\tRESPOND a WITH state.a\n\tRESPOND t WITH state.t\n\tRESPOND dur WITH state.dur"
+    }
+  ]
+}

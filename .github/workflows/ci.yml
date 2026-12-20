@@ -1,0 +1,160 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Nightly conformance against the latest hosted-stable Puls Computer image.
+    - cron: "0 4 * * *"
+  repository_dispatch:
+    types: [puls-computer-released]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  proto:
+    name: Proto lint & breaking check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: bufbuild/buf-action@v1
+        with:
+          setup-only: true
+
+      - name: Lint proto
+        run: buf lint
+
+      - name: Breaking change check
+        if: github.event_name == 'pull_request'
+        run: buf breaking --against "https://github.com/${{ github.repository }}.git#branch=${{ github.base_ref }}"
+
+  go:
+    name: Go SDK (unit, race & golden conformance)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: go/go.sum
+
+      - name: Format check
+        working-directory: go
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        working-directory: go
+        run: go vet ./...
+
+      - name: Verify standalone dependencies
+        working-directory: go
+        run: |
+          if go list -deps ./... | grep -q 'puls-computer'; then
+            echo "ERROR: public SDK imports private puls-computer package"
+            exit 1
+          fi
+
+      - name: Test with race detector
+        working-directory: go
+        run: go test -race -count=1 -v ./...
+
+  live-conformance:
+    name: Live Puls Computer conformance
+    runs-on: ubuntu-latest
+    needs: [proto, go]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: go/go.sum
+
+      - name: Start Puls Computer container
+        env:
+          PULS_IMAGE: ghcr.io/puls-games/puls-game:hosted-stable
+        run: |
+          DECISION_TOKEN=$(openssl rand -hex 32)
+          OPERATOR_TOKEN=$(openssl rand -hex 32)
+          echo "::add-mask::$DECISION_TOKEN"
+          echo "::add-mask::$OPERATOR_TOKEN"
+          echo "PULS_CONFORMANCE_TOKEN=$DECISION_TOKEN" >> "$GITHUB_ENV"
+          echo "PULS_OPERATOR_TOKEN=$OPERATOR_TOKEN" >> "$GITHUB_ENV"
+
+          mkdir -p /tmp/puls-conformance
+          cp conformance/program-layout.json /tmp/puls-conformance/layout.json
+
+          docker run -d --name puls-conformance \
+            -p 127.0.0.1:7447:7447 \
+            -p 127.0.0.1:7448:7448 \
+            -v /tmp/puls-conformance:/conformance \
+            -e DATA_PATH=/tmp/platform-data \
+            -e PULS_AUTH_MNEMONIC="abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art" \
+            -e PUBLIC_ENABLED=false \
+            -e ADMIN_ENABLED=false \
+            -e PULS_DECISION_TOKEN="$DECISION_TOKEN" \
+            -e PULS_OPERATOR_TOKEN="$OPERATOR_TOKEN" \
+            -e PULS_STATE_RECOVERY=/tmp/subjects \
+            -e PULS_PROGRAM_REVISIONS=/tmp/revisions \
+            -e PULS_PROGRAM_LAYOUT=/conformance/layout.json \
+            -e PULS_PLATFORM_DB=/tmp/meters.sqlite \
+            "$PULS_IMAGE"
+
+      - name: Wait for server and publish conformance Program
+        run: |
+          for i in $(seq 1 40); do
+            if curl -sf -H "Authorization: Bearer $PULS_OPERATOR_TOKEN" http://127.0.0.1:7448/meters >/dev/null; then
+              break
+            fi
+            sleep 0.25
+          done
+
+          REV=$(curl -sf -X POST \
+            -H "Authorization: Bearer $PULS_OPERATOR_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data-binary @conformance/program-spec.json \
+            http://127.0.0.1:7448/program/revisions | tr -d '"')
+
+          if [ -z "$REV" ]; then
+            echo "Failed to create conformance program revision"
+            docker logs puls-conformance
+            exit 1
+          fi
+
+          curl -sf -X POST \
+            -H "Authorization: Bearer $PULS_OPERATOR_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "{\"revision\":\"$REV\"}" \
+            http://127.0.0.1:7448/program/publications >/dev/null
+
+      - name: Run Go live conformance suite
+        working-directory: go
+        env:
+          PULS_CONFORMANCE_ADDR: 127.0.0.1:7447
+          PULS_CONFORMANCE_INSECURE: "true"
+        run: go test -race -count=1 -v -run TestLiveServerConformance ./...
+
+      - name: Dump container logs on failure
+        if: failure()
+        run: docker logs puls-conformance || true
+
+      - name: Stop container
+        if: always()
+        run: docker rm -f puls-conformance || true

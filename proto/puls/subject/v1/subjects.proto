@@ -1,0 +1,58 @@
+syntax = "proto3";
+package puls.subject.v1;
+
+option go_package = "github.com/puls-company/puls-sdk/go/proto;proto";
+option java_package = "com.puls.sdk.proto";
+option java_multiple_files = true;
+option csharp_namespace = "Puls.Sdk.Proto";
+
+service Subjects {
+  rpc Emit(Event) returns (Position);
+  rpc EmitBatch(EmitBatchRequest) returns (EmitBatchResponse);
+  rpc EmitStream(stream EmitBatchRequest) returns (stream EmitBatchResponse);
+  rpc Read(ReadRequest) returns (View);
+}
+
+message Event {
+  string subject = 1;
+  string code = 2; // Event code.
+  map<string, bytes> input = 3; // Each value is one complete Types Binary V1 scalar.
+  string id = 4; // Stable across retries of the same logical event.
+  string traceparent = 5; // Optional W3C traceparent for per-item batch tracing.
+  bytes packed_input = 6; // Optional flat [count:uvarint][klen][key][vlen][val]... encoding.
+}
+
+message EmitBatchRequest {
+  repeated Event events = 1;
+  bytes packed_events = 2; // Optional flat binary batch frame eliminating per-event protobuf reflection.
+}
+
+message EmitResult {
+  Position position = 1;
+  uint32 code = 2;    // gRPC status code (0 = OK).
+  string message = 3; // Status message when code != 0.
+}
+
+message EmitBatchResponse {
+  repeated EmitResult results = 1;
+  bytes packed_results = 2; // Optional flat binary outcomes matching packed_events.
+}
+
+message Position {
+  string subject = 1;
+  uint64 sequence = 2; // Within this subject's stable partition, not contiguous per subject.
+}
+
+message ReadRequest {
+  string subject = 1;
+  string code = 2; // View code.
+  map<string, bytes> input = 3; // Each value is one complete Types Binary V1 scalar.
+  Position after = 4;
+}
+
+message View {
+  reserved 1, 3;
+  Position applied = 2;
+  map<string, bytes> values = 4; // Each value is one complete Types Binary V1 scalar.
+  bytes packed_values = 5; // Optional flat [count:uvarint][klen][key][vlen][val]... encoding.
+}
