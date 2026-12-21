@@ -1,21 +1,30 @@
-# Puls SDKs
+# Puls SDK
 
-Official public client SDKs and wire contracts for **Puls Computer** (`puls.subject.v1.Subjects`).
+Official client SDKs for **Puls Computer** — record Events and read Views from your backend with exact scalar types, read-your-writes consistency, and clear retry semantics.
 
-Every SDK exposes the same minimal, backend-first decision interface—`Connect`, `Subject`, `Emit`, and `Read`—with caller-owned exact scalar types, read-your-writes fencing (`After`), short-lived idempotency keys (`ID`), and explicit `Refused` vs. `Unknown` failure classification.
+## Languages
 
-## Supported languages
-
-| Language | Directory | Package | Status |
+| Language | Package | Documentation | Status |
 |---|---|---|---|
-| **Go** | [`go/`](go/README.md) | `github.com/puls-company/puls-sdk/go` (`package puls`) | Reference implementation |
-| **Rust** | `rust/` | `puls` (crates.io) | Planned (Tier 1) |
-| **TypeScript / Node** | `ts/` | `@puls/sdk` (npm) | Planned (Tier 1) |
-| **Java 17+ / Kotlin** | `jvm/` | `puls-sdk` / `puls-sdk-kotlin` (Maven Central) | Planned (Tier 1) |
-| **C# / .NET** | `dotnet/` | `Puls.Sdk` (NuGet) | Planned (Tier 1) |
-| **Python** | `python/` | `puls-sdk` (PyPI) | Planned (Tier 1) |
+| **Go** | `github.com/puls-company/puls-sdk/go` | [Go SDK Guide](go/README.md) | Available |
+| **Rust** | `puls` | — | Planned |
+| **TypeScript / Node** | `@puls/sdk` | — | Planned |
+| **Java 17+ / Kotlin** | `puls-sdk` / `puls-sdk-kotlin` | — | Planned |
+| **C# / .NET** | `Puls.Sdk` | — | Planned |
+| **Python** | `puls-sdk` | — | Planned |
 
-## Quick start (Go)
+## Core Concepts
+
+Every Puls SDK shares the same minimal API designed around two operations:
+
+- **Connect** — Open one shared, authenticated connection (`TLS 1.2+` by default) and reuse it across your application.
+- **Subject** — Create lightweight handles for individual entities (for example `player_42` or `account_7`) with no network round-trip.
+- **Emit** — Record an Event for a Subject with optional typed input and an optional deduplication key (`ID`). Returns the accepted `Position`.
+- **Read** — Evaluate a named View for a Subject against applied state. Pass `After(pos)` to wait until a prior `Emit` is visible (read-your-writes).
+- **Exact Scalar Types** — Seven caller-owned value types (`Bool`, `Int`, `String`, `Decimal`, `Amount`, `Time`, `Duration`) with no floating-point precision loss or implicit type coercion.
+- **Explicit Failure Outcomes** — Every `Emit` error distinguishes **Refused** (definitely not accepted) from **Unknown** (uncertain outcome — retry only with the same explicit `ID` and identical input).
+
+## Quick Example (Go)
 
 ```sh
 go get github.com/puls-company/puls-sdk/go
@@ -25,66 +34,50 @@ go get github.com/puls-company/puls-sdk/go
 package main
 
 import (
-    "context"
-    "fmt"
-    "log"
+	"context"
+	"fmt"
+	"log"
 
-    puls "github.com/puls-company/puls-sdk/go"
+	puls "github.com/puls-company/puls-sdk/go"
 )
 
 func main() {
-    ctx := context.Background()
-    conn, err := puls.Connect(ctx, puls.Config{
-        Endpoint:   "puls.example.com",
-        Credential: token,
-    })
-    if err != nil {
-        log.Fatal(err)
-    }
-    defer conn.Close()
+	ctx := context.Background()
 
-    player := conn.Subject("player_42")
+	conn, err := puls.Connect(ctx, puls.Config{
+		Endpoint:   "puls.example.com",
+		Credential: token,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
 
-    // Emit an event (SDK auto-generates a valid retry ID unless puls.ID(...) is supplied).
-    pos, err := player.Emit(ctx, "match_won", puls.Input{
-        "points": puls.Int(15),
-    })
-    if err != nil {
-        log.Fatal(err)
-    }
+	player := conn.Subject("player_42")
 
-    // Read-your-writes: wait until pos is applied, then evaluate the View.
-    view, err := player.Read(ctx, "profile", puls.After(pos))
-    if err != nil {
-        log.Fatal(err)
-    }
+	pos, err := player.Emit(ctx, "match_won", puls.Input{
+		"points": puls.Int(15),
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
 
-    xp, _ := view.Int("xp")
-    fmt.Println("xp:", xp)
+	view, err := player.Read(ctx, "profile", puls.After(pos))
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	xp, _ := view.Int("xp")
+	fmt.Println("xp:", xp)
 }
 ```
 
-## Repository layout
+See the [Go SDK Guide](go/README.md) for full usage documentation, struct encoding/decoding, scalar types, error handling, and tuning options.
 
-- [`proto/puls/subject/v1/subjects.proto`](proto/puls/subject/v1/subjects.proto) — public versioned Protobuf wire contract.
-- [`spec/sdk-contract.md`](spec/sdk-contract.md) — behavioral contract shared by every language SDK.
-- [`spec/scalar-v1.md`](spec/scalar-v1.md) — exact 17-byte V1 binary scalar layout and validation rules.
-- [`spec/batch-v1.md`](spec/batch-v1.md) — packed batch frame wire format (`packed_input`, `packed_events`, `packed_results`).
-- [`conformance/scalars-v1.json`](conformance/scalars-v1.json) — authoritative golden valid and invalid scalar test vectors.
-- [`go/`](go/README.md) — standalone Go SDK (`package puls`).
+## Specifications & Contributing
 
-## Releases
-
-Push a single semver tag `vX.Y.Z` (or run the **Release All SDKs** GitHub Action) to release every language in lockstep (automatically creating the `go/vX.Y.Z` Go submodule tag and publishing a unified GitHub Release).
-
-Single-language hotfix releases are also supported with prefixed tags:
-- `go/vX.Y.Z`
-- `rust/vX.Y.Z`
-- `ts/vX.Y.Z`
-- `jvm/vX.Y.Z`
-- `dotnet/vX.Y.Z`
-- `python/vX.Y.Z`
+Cross-language wire contracts, behavioral specifications, and conformance fixtures live in [`proto/`](proto/), [`spec/`](spec/), and [`conformance/`](conformance/). See [`AGENTS.md`](AGENTS.md) for contributor and porting guidelines.
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for trademark and attribution terms.
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution and trademark terms.

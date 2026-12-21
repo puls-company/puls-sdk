@@ -25,6 +25,7 @@ Before porting a new language (`rust/`, `ts/`, `jvm/`, `dotnet/`, `python/`):
 4. Implement the standalone V1 scalar codec and verify 100% pass against `conformance/scalars-v1.json`.
 5. Implement unit tests + live conformance tests against `ghcr.io/puls-games/puls-game:hosted-stable`.
 6. Wire the language into `.github/workflows/ci.yml` and add a tag-triggered `release-<lang>.yml` workflow using OIDC Trusted Publishing where supported.
+7. Write a **usage-oriented** `<lang>/README.md` for application developers (install, quick start, connecting, emitting, reading, scalars, error handling/retries, tuning knobs). Do **not** include internal implementation details, internal file inventories, or internal shard/pool diagrams in public SDK READMEs; keep wire specs in `spec/` and maintainer guidance in `AGENTS.md`.
 
 ## Verification
 
